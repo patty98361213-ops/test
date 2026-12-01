@@ -128,6 +128,7 @@ COMBOS = {
 COMBOS_SORTED = sorted(COMBOS.items(), key=lambda x: (x[1][0] - x[1][1]) / x[1][0], reverse=True)
 
 # 跨品項組合優惠：(A池, B池, 折扣倍率或固定組合價)
+# 包含既有特定組合，以及包包 + 保養品跨品項組合（95折）
 CROSS_COMBO_RULES = [
     (["小方包"], ["短夾", "零錢夾"], 0.9),
     (["長夾", "掀蓋零錢夾", "中夾", "短夾", "零錢夾"], ["法棍包"], 0.95),
@@ -137,6 +138,7 @@ CROSS_COMBO_RULES = [
     (["長夾", "掀蓋零錢夾"], ["潔顏露", "體香噴霧", "隔離"], 0.95),
     (["泡芙包(小)", "泡芙包(小藍)", "泡芙包(大)", "泡芙包(大藍)"], ["潔顏露"], 0.9),
     (["中夾", "短夾", "零錢夾"], ["巧克包", "泡芙包(小)", "泡芙包(小藍)", "泡芙包(大)", "泡芙包(大藍)"], 0.95),
+    (BAG_ITEMS, COSMETIC_ITEMS, 0.95),
 ]
 
 # -----------------------------
@@ -242,7 +244,7 @@ def apply_combos(cart_tuple, has_both_bag_and_cosmetic=None):
                 best_price = total
                 best_plan = [(f"{group[0]}+{group[1]} 全品項任2件95折", price)] + plan
 
-    # 5. 跨品項組合優惠（若整筆同時有包包與保養品，可讓剩餘任一單品走 95 折）
+    # 5. 跨品項組合優惠（若整筆同時有包包與保養品，剩餘單品不限品項可享 95 折）
     for pool_a, pool_b, rate in CROSS_COMBO_RULES:
         must_eligible = [item for item in pool_a for _ in range(cart.get(item, 0))]
         optional_eligible = [item for item in pool_b for _ in range(cart.get(item, 0))]
