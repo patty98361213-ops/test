@@ -160,6 +160,25 @@ def has_bag_and_cosmetic(cart):
 def to_cart_list(cart):
     return [f"{tk}:{tv}" for tk, tv in cart.items() if tv > 0]
 
+def try_addon_95(base_cost, base_plan, remaining_cart, order_has_cross):
+    """若整筆有跨品項，評估將剩餘單品之一走 95 折後的最優結果"""
+    best_cost = base_cost + apply_combos(tuple(to_cart_list(remaining_cart)), order_has_cross)[0]
+    best_sub_plan = base_plan + apply_combos(tuple(to_cart_list(remaining_cart)), order_has_cross)[1]
+
+    if order_has_cross:
+        for addon_p, addon_q in list(remaining_cart.items()):
+            if addon_q > 0:
+                temp_addon = remaining_cart.copy()
+                temp_addon[addon_p] -= 1
+                addon_disc_price = int(round(PRICES[addon_p] * 0.95))
+                sub_price, sub_plan = apply_combos(tuple(to_cart_list(temp_addon)), order_has_cross)
+                candidate_total = base_cost + addon_disc_price + sub_price
+                if candidate_total < best_cost:
+                    best_cost = candidate_total
+                    best_sub_plan = base_plan + [(f"{addon_p} 跨品項加購單品95折", addon_disc_price)] + sub_plan
+
+    return best_cost, best_sub_plan
+
 @lru_cache(maxsize=None)
 def apply_combos(cart_tuple, order_has_cross=None):
     cart = {}
@@ -184,58 +203,28 @@ def apply_combos(cart_tuple, order_has_cross=None):
     # 1. 檢查大套組優惠
     for s, price in BIG_SETS.items():
         set_counts = Counter(s)
-        can_apply = True
-        for k, v in set_counts.items():
-            if cart.get(k, 0) < v:
-                can_apply = False
-                break
-        if can_apply:
+        if all(cart.get(k, 0) >= v for k, v in set_counts.items()):
             temp = cart.copy()
             for i in s: 
                 temp[i] -= 1
-            
-            new_price, plan = apply_combos(tuple(to_cart_list(temp)), order_has_cross)
-            
-            total = price + new_price
+            total, plan = try_addon_95(price, [(f"{'+'.join(s)} 大套組", price)], temp, order_has_cross)
             if total < best_price:
                 best_price = total
-                best_plan = [(f"{'+'.join(s)} 大套組", price)] + plan
+                best_plan = plan
                 
-    # 2. 檢查固定組合優惠（若整筆有跨品項，剩餘單品可享 95 折）
+    # 2. 檢查固定組合優惠
     for c, (_, disc) in COMBOS_SORTED:
         combo_counts = Counter(c)
-        can_apply = True
-        for k, v in combo_counts.items():
-            if cart.get(k, 0) < v:
-                can_apply = False
-                break
-        if can_apply:
+        if all(cart.get(k, 0) >= v for k, v in combo_counts.items()):
             temp = cart.copy()
             for i in c: 
                 temp[i] -= 1
-                
-            new_price, plan = apply_combos(tuple(to_cart_list(temp)), order_has_cross)
-            total = disc + new_price
+            total, plan = try_addon_95(disc, [(f"{'+'.join(c)} 組合", disc)], temp, order_has_cross)
             if total < best_price:
                 best_price = total
-                best_plan = [(f"{'+'.join(c)} 組合", disc)] + plan
+                best_plan = plan
 
-            if order_has_cross:
-                for addon_p, addon_q in list(temp.items()):
-                    if addon_q > 0:
-                        temp_addon = temp.copy()
-                        temp_addon[addon_p] -= 1
-                        addon_disc_price = int(round(PRICES[addon_p] * 0.95))
-                        sub_price, sub_plan = apply_combos(tuple(to_cart_list(temp_addon)), order_has_cross)
-                        addon_total = disc + addon_disc_price + sub_price
-                        if addon_total < best_price:
-                            best_price = addon_total
-                            best_plan = [
-                                (f"{'+'.join(c)} 組合", disc),
-                                (f"{addon_p} 跨品項加購單品95折", addon_disc_price)
-                            ] + sub_plan
-
-    # 3. 獨立群組：任三件 9 折
+    # 3. 獨立群組：任三件 9 折（例如：法棍包 + 任二保養品 = 3件9折，剩餘單品可享 95 折）
     for _, group_allowed in MIX_GROUPS:
         group_pool = []
         for p, q in cart.items():
@@ -254,15 +243,11 @@ def apply_combos(cart_tuple, order_has_cross=None):
                 if not valid:
                     continue
 
-                group_sum = sum(PRICES[g] for g in group)
-                price = int(round(group_sum * 0.9))
-
-                new_price, plan = apply_combos(tuple(to_cart_list(temp)), order_has_cross)
-
-                total = price + new_price
+                price = int(round(sum(PRICES[g] for g in group) * 0.9))
+                total, plan = try_addon_95(price, [(f"{'+'.join(group)} 任三件9折", price)], temp, order_has_cross)
                 if total < best_price:
                     best_price = total
-                    best_plan = [(f"{'+'.join(group)} 任三件9折", price)] + plan
+                    best_plan = plan
 
     # 4. 獨立群組：任兩件 95 折
     for _, group_allowed in MIX_GROUPS:
@@ -283,17 +268,13 @@ def apply_combos(cart_tuple, order_has_cross=None):
                 if not valid:
                     continue
 
-                group_sum = sum(PRICES[g] for g in group)
-                price = int(round(group_sum * 0.95))
-
-                new_price, plan = apply_combos(tuple(to_cart_list(temp)), order_has_cross)
-
-                total = price + new_price
+                price = int(round(sum(PRICES[g] for g in group) * 0.95))
+                total, plan = try_addon_95(price, [(f"{'+'.join(group)} 任兩件95折", price)], temp, order_has_cross)
                 if total < best_price:
                     best_price = total
-                    best_plan = [(f"{'+'.join(group)} 任兩件95折", price)] + plan
+                    best_plan = plan
 
-    # 5. 新增：跨品項單品任兩件 95 折（整筆訂單須同時有包包與保養品）
+    # 5. 跨品項單品任兩件 95 折（整筆訂單須同時有包包與保養品）
     if order_has_cross:
         bag_pool = [p for p in BAG_ITEMS for _ in range(cart.get(p, 0))]
         cosmetic_pool = [p for p in COSMETIC_ITEMS for _ in range(cart.get(p, 0))]
@@ -311,18 +292,15 @@ def apply_combos(cart_tuple, order_has_cross=None):
                     temp[c_item] -= 1
 
                     price = int(round((PRICES[b_item] + PRICES[c_item]) * 0.95))
-                    new_price, plan = apply_combos(tuple(to_cart_list(temp)), order_has_cross)
-                    total = price + new_price
+                    total, plan = try_addon_95(price, [(f"{b_item}+{c_item} 跨品項任兩件95折", price)], temp, order_has_cross)
                     if total < best_price:
                         best_price = total
-                        best_plan = [(f"{b_item}+{c_item} 跨品項任兩件95折", price)] + plan
+                        best_plan = plan
 
-    # 6. 特定兩件搭配折扣（若已有組合且整筆有跨品項，額外加購單品享 95 折）
+    # 6. 特定兩件搭配折扣
     for must_items, optional_items, rate in PACKAGE_TWO_ITEM_DISCOUNTS:
         if optional_items is None:
-            eligible = []
-            for item in must_items: 
-                eligible += [item] * cart.get(item, 0)
+            eligible = [item for item in must_items for _ in range(cart.get(item, 0))]
             if len(eligible) >= 2:
                 for group in set(combinations(eligible, 2)):
                     temp = cart.copy()
@@ -331,39 +309,18 @@ def apply_combos(cart_tuple, order_has_cross=None):
                     
                     if rate > 1:
                         price = rate
+                        label_desc = f"組合價${rate}"
                     else:
-                        group_sum = sum(PRICES[g] for g in group)
-                        price = int(round(group_sum * rate))
+                        price = int(round(sum(PRICES[g] for g in group) * rate))
+                        label_desc = f"任兩件{int(rate*100)}折"
                         
-                    label_desc = f"組合價${rate}" if rate > 1 else f"任兩件{int(rate*100)}折"
-                        
-                    new_price, plan = apply_combos(tuple(to_cart_list(temp)), order_has_cross)
-                    total = price + new_price
+                    total, plan = try_addon_95(price, [(f"{'+'.join(group)} {label_desc}", price)], temp, order_has_cross)
                     if total < best_price:
                         best_price = total
-                        best_plan = [(f"{'+'.join(group)} {label_desc}", price)] + plan
-
-                    if order_has_cross:
-                        for addon_p, addon_q in list(temp.items()):
-                            if addon_q > 0:
-                                temp_addon = temp.copy()
-                                temp_addon[addon_p] -= 1
-                                addon_disc_price = int(round(PRICES[addon_p] * 0.95))
-                                sub_price, sub_plan = apply_combos(tuple(to_cart_list(temp_addon)), order_has_cross)
-                                addon_total = price + addon_disc_price + sub_price
-                                if addon_total < best_price:
-                                    best_price = addon_total
-                                    best_plan = [
-                                        (f"{'+'.join(group)} {label_desc}", price),
-                                        (f"{addon_p} 跨品項加購單品95折", addon_disc_price)
-                                    ] + sub_plan
+                        best_plan = plan
         else:
-            must_eligible = []
-            for item in must_items: 
-                must_eligible += [item] * cart.get(item, 0)
-            optional_eligible = []
-            for item in optional_items: 
-                optional_eligible += [item] * cart.get(item, 0)
+            must_eligible = [item for item in must_items for _ in range(cart.get(item, 0))]
+            optional_eligible = [item for item in optional_items for _ in range(cart.get(item, 0))]
             
             if must_eligible and optional_eligible:
                 processed_pairs = set()
@@ -382,31 +339,15 @@ def apply_combos(cart_tuple, order_has_cross=None):
                         
                         if rate > 1:
                             price = rate
+                            label_desc = f"組合價${rate}"
                         else:
                             price = int(round((PRICES[g1] + PRICES[g2]) * rate))
+                            label_desc = f"{int(rate*100)}折"
                             
-                        label_desc = f"組合價${rate}" if rate > 1 else f"{int(rate*100)}折"
-                            
-                        new_price, plan = apply_combos(tuple(to_cart_list(temp)), order_has_cross)
-                        total = price + new_price
+                        total, plan = try_addon_95(price, [(f"{g1}+{g2} {label_desc}", price)], temp, order_has_cross)
                         if total < best_price:
                             best_price = total
-                            best_plan = [(f"{g1}+{g2} {label_desc}", price)] + plan
-
-                        if order_has_cross:
-                            for addon_p, addon_q in list(temp.items()):
-                                if addon_q > 0:
-                                    temp_addon = temp.copy()
-                                    temp_addon[addon_p] -= 1
-                                    addon_disc_price = int(round(PRICES[addon_p] * 0.95))
-                                    sub_price, sub_plan = apply_combos(tuple(to_cart_list(temp_addon)), order_has_cross)
-                                    addon_total = price + addon_disc_price + sub_price
-                                    if addon_total < best_price:
-                                        best_price = addon_total
-                                        best_plan = [
-                                            (f"{g1}+{g2} {label_desc}", price),
-                                            (f"{addon_p} 跨品項加購單品95折", addon_disc_price)
-                                        ] + sub_plan
+                            best_plan = plan
                                 
     return best_price, best_plan
 
